@@ -114,6 +114,57 @@ evaluación registrará el hash del CSV y los supuestos usados. Con el historial
 reciente disponible, no se debe asumir que un corte concreto produce una
 validación estadísticamente suficiente.
 
+## Historial OHLCV local en SQLite (V0.4.2)
+
+El archivo recomendado es `data/market_data.sqlite3`. La base, sus diarios y
+`data/backups/` están excluidos de Git. El siguiente ejemplo realiza una única
+descarga pública de velas diarias BTC/USD cuando se ejecuta manualmente.
+Kraken entrega como máximo 720 entradas recientes, incluida la vela abierta,
+que se descarta. Consulta la [documentación del endpoint](https://docs.kraken.com/api-reference/market-data/get-ohlc-data).
+
+```python
+from pathlib import Path
+
+from investment_agent.market_data.kraken import fetch_daily_ohlcv
+from investment_agent.market_data.models import AdjustmentType, AssetClass, Instrument, SessionCloseConvention
+from investment_agent.market_data.storage import MarketDataStorage
+
+Path("data").mkdir(exist_ok=True)
+instrument = Instrument(
+    "btc-usd-spot", AssetClass.CRYPTOCURRENCY, "spot", "kraken", "XBTUSD",
+    "USD", "24/7", "UTC", SessionCloseConvention.UTC_INTERVAL_BOUNDARY, "btc",
+)
+series_id = "btc-usd-kraken-1d"
+with MarketDataStorage() as store:
+    store.register_series(
+        series_id, "kraken-xbtusd", instrument, source="public_ohlc",
+        interval="1d", adjustment_type=AdjustmentType.RAW, volume_unit="BTC",
+    )
+    result = store.ingest(
+        series_id, lambda: fetch_daily_ohlcv(instrument_id=instrument.instrument_id, volume_unit="BTC")
+    )
+    with store.snapshot() as watermark:
+        versions = store.load_series_as_of_version(series_id, watermark)
+```
+
+Guarda el identificador de serie y el watermark para repetir la lectura de las
+mismas versiones tras futuras correcciones. Para un corte aproximado por hora,
+usa `load_series_as_of_time` con una fecha UTC explícita. Los
+intentos y sus contadores quedan en `ingestion_batches` y los precios se
+guardan como texto decimal exacto.
+
+Para respaldar la base, usa `store.backup(ruta)` con un archivo nuevo en
+un directorio existente. Conserva una copia en otro disco. Para restaurar, abre
+primero la copia con `MarketDataStorage`, ejecuta `check_integrity()`,
+comprueba el watermark y consulta una serie conocida. Cierra las conexiones a
+la base de trabajo antes de cambiar la aplicación a la ruta de la copia
+verificada. Conserva la base anterior hasta aceptar la restauración.
+
+Consulta el [diseño](docs/design/v0.4.2-storage.md) y la
+[auditoría reproducible](docs/design/v0.4.2-audit.md).
+
+
+
 ## Ejecutar las pruebas
 
 No hace falta instalar pytest; se usa el módulo de pruebas incluido con Python:

@@ -93,9 +93,12 @@ class Instrument:
     trading_calendar: str
     timezone: str
     session_close_convention: SessionCloseConvention
+    asset_id: str | None = None
 
     def __post_init__(self) -> None:
         _require_identifier(self.instrument_id, "instrument_id")
+        if self.asset_id is not None:
+            _require_text(self.asset_id, "asset_id")
         if not isinstance(self.asset_class, AssetClass):
             raise ValueError("asset_class debe ser un valor de AssetClass.")
         for field_name in (
@@ -128,7 +131,7 @@ class OHLCVBar:
 
     Se admiten intervalos 1m, 1h y 1d. La duración de 1m y 1h es fija;
     1d representa una frontera UTC o una sesión bursátil según el instrumento.
-    ``available_at_utc`` es cuándo se conoció esta versión exacta del dato.
+    ``available_at_utc`` es cuándo la fuente publicó esta versión del dato.
     Si la fuente no permite conocerlo, se deja en ``None``; no se infiere de
     ``end_utc``.
     """

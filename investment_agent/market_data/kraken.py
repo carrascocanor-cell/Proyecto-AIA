@@ -2,14 +2,20 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+
+from .models import AdjustmentType, BarStatus, OHLCVBar
+from .storage import BatchPayload
 
 
 KRAKEN_OHLC_URL = "https://api.kraken.com/0/public/OHLC"
@@ -41,8 +47,7 @@ def _positive_number(value: object, field: str, candle_number: int) -> float:
     return number
 
 
-def parse_ohlc_response(payload: object) -> list[tuple[date, float]]:
-    """Valida la respuesta y devuelve cierres diarios, excluyendo la última vela."""
+def _extract_candles(payload: object) -> list:
     if not isinstance(payload, dict):
         raise KrakenDataError("La respuesta de Kraken debe ser un objeto JSON.")
 
@@ -66,6 +71,12 @@ def parse_ohlc_response(payload: object) -> list[tuple[date, float]]:
     candles = result[candle_keys[0]]
     if not isinstance(candles, list) or not candles:
         raise KrakenDataError("Kraken no devolvió una lista de velas.")
+    return candles
+
+
+def parse_ohlc_response(payload: object) -> list[tuple[date, float]]:
+    """Valida la respuesta y devuelve cierres diarios, excluyendo la última vela."""
+    candles = _extract_candles(payload)
 
     parsed_candles: list[tuple[date, float]] = []
     previous_timestamp = None
@@ -148,10 +159,7 @@ def parse_ohlc_response(payload: object) -> list[tuple[date, float]]:
     return closed_candles
 
 
-def fetch_daily_closes(
-    timeout: int = REQUEST_TIMEOUT_SECONDS,
-) -> list[tuple[date, float]]:
-    """Solicita una vez las velas diarias públicas y valida la respuesta."""
+def _fetch_daily_body(timeout: int) -> bytes:
     request = Request(
         f"{KRAKEN_OHLC_URL}?pair={PAIR}&interval={INTERVAL_MINUTES}",
         headers={"User-Agent": "AutonomousInvestmentAgent/0.2"},
@@ -170,12 +178,84 @@ def fetch_daily_closes(
     except (URLError, TimeoutError, OSError) as error:
         raise KrakenDataError(f"No se pudo conectar con Kraken: {error}") from error
 
+    return response_body
+
+
+def fetch_daily_closes(
+    timeout: int = REQUEST_TIMEOUT_SECONDS,
+) -> list[tuple[date, float]]:
+    """Solicita una vez las velas diarias públicas y valida la respuesta."""
+    response_body = _fetch_daily_body(timeout)
     try:
         payload = json.loads(response_body)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise KrakenDataError("Kraken devolvió una respuesta JSON no válida.") from error
 
     return parse_ohlc_response(payload)
+
+
+def _exact_number(value: object) -> Decimal:
+    if type(value) not in (str, int, Decimal):
+        raise ValueError("Se esperaba un número decimal sin conversión a float.")
+    number = Decimal(value)
+    if not number.is_finite():
+        raise ValueError("Se esperaba un número finito.")
+    return number
+
+
+def parse_daily_ohlcv(
+    response_body: bytes, *, instrument_id: str, volume_unit: str,
+) -> list[OHLCVBar]:
+    """Parse one Kraken response exactly and discard its always-present open bar."""
+    try:
+        payload = json.loads(response_body, parse_float=Decimal)
+        candles = _extract_candles(payload)
+        pair = next(key for key in payload["result"] if key != "last")
+        if pair not in ("XXBTZUSD", "XBTUSD", "BTC/USD"):
+            raise ValueError("La respuesta no corresponde al par BTC/USD.")
+        bars = []
+        previous = None
+        for index, row in enumerate(candles):
+            if not isinstance(row, list) or len(row) != 8:
+                raise ValueError("La vela OHLCV debe contener ocho campos.")
+            timestamp, opening, high, low, close, vwap, volume, count = row
+            if type(timestamp) is not int or timestamp % 86400:
+                raise ValueError("Se esperaba un timestamp diario en la frontera UTC.")
+            if previous is not None and timestamp <= previous:
+                raise ValueError("Los timestamps deben aumentar estrictamente.")
+            previous = timestamp
+            if type(count) is not int or count < 0 or _exact_number(vwap) <= 0:
+                raise ValueError("VWAP o cantidad de operaciones no válidos.")
+            start = datetime.fromtimestamp(timestamp, timezone.utc)
+            bars.append(OHLCVBar(
+                instrument_id, "1d", start, start + timedelta(days=1), start.date(),
+                _exact_number(opening), _exact_number(high), _exact_number(low),
+                _exact_number(close), _exact_number(volume), volume_unit,
+                BarStatus.CLOSED if index < len(candles) - 1 else BarStatus.INCOMPLETE,
+                AdjustmentType.RAW, "kraken", "public_ohlc",
+            ))
+        if len(bars) < 2:
+            raise ValueError("Kraken solo devolvió la vela abierta.")
+        return bars[:-1]
+    except (ValueError, InvalidOperation, OverflowError, OSError) as error:
+        raise KrakenDataError("Respuesta OHLCV diaria no válida.") from error
+
+
+def fetch_daily_ohlcv(
+    *, instrument_id: str, volume_unit: str, timeout: int = REQUEST_TIMEOUT_SECONDS,
+) -> BatchPayload:
+    """Download one public XBT/USD response and preserve exact response provenance."""
+    body = _fetch_daily_body(timeout)
+    received = datetime.now(timezone.utc)
+
+    def decode():
+        yield from parse_daily_ohlcv(body, instrument_id=instrument_id, volume_unit=volume_unit)
+
+    return BatchPayload(
+        decode(), received, f"{KRAKEN_OHLC_URL}?pair={PAIR}&interval={INTERVAL_MINUTES}",
+        hashlib.sha256(body).hexdigest(),
+    )
+
 
 
 def _write_csv_atomically(

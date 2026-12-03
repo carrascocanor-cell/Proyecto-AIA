@@ -3,3 +3,8 @@ __pycache__/
 *.py[cod]
 .env
 data/crypto/*.csv
+
+/data/market_data.sqlite3
+/data/market_data.sqlite3-*
+/data/market_data.sqlite3.*
+/data/backups/
