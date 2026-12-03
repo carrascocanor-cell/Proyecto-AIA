@@ -165,6 +165,52 @@ Consulta el [diseño](docs/design/v0.4.2-storage.md) y la
 
 
 
+## Escáner multiactivo (V0.5)
+
+El escáner analiza series ya registradas y cargadas en SQLite. Pasa los IDs
+exactos del universo y la hora UTC de evaluación. Cada serie se analiza
+por separado, con una única instantánea SQLite para todo el universo.
+
+```python
+from datetime import datetime, timezone
+
+from investment_agent.market_data.storage import MarketDataStorage
+from investment_agent.market_scanner import scan_market
+
+with MarketDataStorage() as store:
+    universe = ["btc-usd-kraken-1d", "eth-usd-kraken-1d"]
+    result = scan_market(store, universe, datetime.now(timezone.utc))
+    for item in result.signals:
+        print(item.series_id, item.bar_end_utc, item.signal, item.indicators)
+```
+
+V0.5 calcula SMA(20), EMA(50), RSI(14), ATR(14) y media de volumen de 20
+velas observadas. EMA se inicializa con una media simple. RSI y ATR emplean
+el suavizado de Wilder. Un indicador devuelve `None` si faltan las
+observaciones necesarias y la media de volumen requiere una ventana completa
+con volumen conocido. Las ventanas cuentan velas observadas y admiten huecos,
+sin imputar datos ni comprobar la frescura de cada serie.
+
+La señal es `long` si cierre > SMA > EMA, `short` si cierre < SMA < EMA,
+`wait` en los demás casos con medias disponibles y `abstain` durante el
+calentamiento. RSI, ATR y volumen acompañan la señal como diagnóstico.
+Un ID desconocido produce `KeyError`. El escáner devuelve el cierre y la
+versión de la última vela usada. Guarda universo, corte UTC y watermark.
+Para repetir el análisis en la misma base, pasa `watermark=result.watermark`
+junto con el corte original y usa el mismo código.
+
+La selección exige que la vela haya cerrado y que la ingesta, la
+finalización del lote y cualquier publicación conocida estén dentro del
+corte. Aplica esos filtros y el watermark antes de escoger la revisión
+de cada vela. El corte por hora usa las marcas registradas en SQLite.
+El escaneo genera resultados de análisis sin consultas externas, órdenes
+ni invocaciones de agentes.
+
+Verificación local con Python 3.15.2 y SQLite 3.53.4. Pasaron 102 pruebas
+con `python -m unittest discover -s tests -q`. Los casos de V0.5 comprueban
+las fórmulas, el aislamiento de series, el calentamiento, la exclusión de
+ingestas y publicaciones futuras y la reproducción con un watermark anterior.
+
 ## Ejecutar las pruebas
 
 No hace falta instalar pytest; se usa el módulo de pruebas incluido con Python:

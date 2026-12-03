@@ -558,6 +558,8 @@ SELECT * FROM ranked WHERE revision_rank = 1 ORDER BY bar_start_utc
 _BY_VERSION = _AS_OF.format(cutoff="b.bar_version_id <= :cutoff")
 _BY_TIME = _AS_OF.format(cutoff="""b.ingested_at_utc <= :cutoff AND
     batch.completed_at_utc <= :cutoff AND
+    b.bar_end_utc <= :cutoff AND
+    b.bar_version_id <= :max_bar_version_id AND
     (b.provider_published_at_utc IS NULL OR b.provider_published_at_utc <= :cutoff)""")
 
 
@@ -769,13 +771,22 @@ class MarketDataStorage:
             raise ValueError("El watermark debe ser un entero no negativo de SQLite.")
         return self._load(series_id, _BY_VERSION, max_bar_version_id)
 
-    def load_series_as_of_time(self, series_id: str, cutoff_utc: datetime) -> list[StoredBar]:
-        return self._load(series_id, _BY_TIME, _utc(cutoff_utc))
+    def load_series_as_of_time(
+        self, series_id: str, cutoff_utc: datetime, *,
+        max_bar_version_id: int = 2**63 - 1,
+    ) -> list[StoredBar]:
+        if type(max_bar_version_id) is not int or not 0 <= max_bar_version_id <= 2**63 - 1:
+            raise ValueError("El watermark debe ser un entero no negativo de SQLite.")
+        return self._load(series_id, _BY_TIME, _utc(cutoff_utc), max_bar_version_id)
 
-    def _load(self, series_id: str, query: str, cutoff: str | int) -> list[StoredBar]:
+    def _load(
+        self, series_id: str, query: str, cutoff: str | int,
+        max_bar_version_id: int = 2**63 - 1,
+    ) -> list[StoredBar]:
         series = self._series(series_id)
         return [_reconstruct(series, row) for row in self._db.execute(
-            query, {"series_id": series_id, "cutoff": cutoff}
+            query, {"series_id": series_id, "cutoff": cutoff,
+                    "max_bar_version_id": max_bar_version_id}
         )]
 
     def _finish(
