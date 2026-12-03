@@ -557,6 +557,7 @@ SELECT * FROM ranked WHERE revision_rank = 1 ORDER BY bar_start_utc
 """
 _BY_VERSION = _AS_OF.format(cutoff="b.bar_version_id <= :cutoff")
 _BY_TIME = _AS_OF.format(cutoff="""b.ingested_at_utc <= :cutoff AND
+    batch.completed_at_utc <= :cutoff AND
     (b.provider_published_at_utc IS NULL OR b.provider_published_at_utc <= :cutoff)""")
 
 

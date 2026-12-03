@@ -189,6 +189,18 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.store.load_series_as_of_time("one", NOW + timedelta(days=1))[0].bar.close, 3)
         self.assertEqual(self.store.load_series_as_of_version("one", 2)[0].bar.close, 3)
 
+    def test_time_cutoff_excludes_revision_until_its_batch_completes(self):
+        self.store.ingest("one", [candle()])
+        ingested = NOW + TICK
+        completed = ingested + timedelta(seconds=1)
+        with patch.object(self.store, "_clock", side_effect=[NOW, ingested, completed]):
+            self.store.ingest("one", [candle(close="3"), candle(day=1)])
+
+        before = self.store.load_series_as_of_time("one", completed - TICK)
+        self.assertEqual([item.bar.close for item in before], [Decimal("2")])
+        at_completion = self.store.load_series_as_of_time("one", completed)
+        self.assertEqual([item.bar.close for item in at_completion], [Decimal("3"), Decimal("2")])
+
     def test_atomic_snapshot_across_connections_and_series(self):
         with MarketDataStorage(self.path, clock=lambda: self.now) as writer:
             self.register("other", "secondary", replace(INSTRUMENT, provider="other"))
